@@ -1,0 +1,155 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>CodeNavigator AI - MVP</title>
+  <style>
+    body { font-family: Inter, Arial, sans-serif; background:#0D1117; color:#C9D1D9; margin:0; }
+    .container{display:flex; height:100vh}
+    .left{width:260px; padding:16px; border-right:1px solid #1b2228}
+    .center{flex:1; padding:16px; overflow:auto}
+    .right{width:420px; padding:12px; border-left:1px solid #1b2228; overflow:auto}
+    input, button, textarea { font-size:14px }
+    .card{background:#0b1114; padding:12px; border-radius:8px}
+    .snippet{background:#071018; padding:10px; margin-top:10px; border-radius:6px; font-family:monospace; white-space:pre-wrap}
+    a.file-link{ color:#58A6FF; text-decoration:none; font-weight:600 }
+    a.file-link:hover{ text-decoration:underline }
+    .copy-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+    pre.code { background:#01060a; padding:12px; border-radius:6px; overflow:auto; color:#c9d1d9; font-family:monospace; font-size:13px; line-height:1.5; }
+    pre.code code { display:block; }
+    pre.code code span.line { display:block; padding-left:3.5em; position:relative; }
+    pre.code code span.line::before { content: attr(data-line); position:absolute; left:0; width:3em; text-align:right; color:#5b6c80; }
+    .meta { color:#9aa3ac; font-size:12px }
+    .btn { background:#58A6FF; color:#0d1117; border:none; padding:6px 10px; border-radius:6px; cursor:pointer }
+  </style>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+</head>
+<body>
+  <div class="container">
+    <div class="left">
+      <h3>Index Repo</h3>
+      <input id="repoUrl" placeholder="https://github.com/owner/repo" style="width:100%" />
+      <div style="margin-top:8px">
+        <button id="indexBtn" class="btn">Index Repo</button>
+      </div>
+      <div id="status" style="margin-top:12px; font-size:13px; color:#9aa3ac"></div>
+    </div>
+    <div class="center">
+      <h2>Chat</h2>
+      <div style="display:flex; gap:8px; align-items:center">
+        <input id="query" placeholder="Ask a question about the codebase" style="flex:1" />
+        <button id="askBtn" class="btn">Ask</button>
+      </div>
+      <div id="answer" style="margin-top:12px; white-space:pre-wrap"></div>
+      <h4 style="margin-top:18px">Retrieved snippets</h4>
+      <div id="snippets"></div>
+    </div>
+    <div class="right" id="fileViewer">
+      <div class="copy-row">
+        <h3 id="fileTitle">File Viewer</h3>
+        <button id="copyBtn" class="btn" disabled>Copy</button>
+      </div>
+      <div id="fileContent" class="card"><em>Select a file snippet to view full file</em></div>
+    </div>
+  </div>
+
+  <script>
+    const indexBtn = document.getElementById('indexBtn')
+    const askBtn = document.getElementById('askBtn')
+    const status = document.getElementById('status')
+    const answer = document.getElementById('answer')
+    const snippets = document.getElementById('snippets')
+    const fileContent = document.getElementById('fileContent')
+    const fileTitle = document.getElementById('fileTitle')
+    const copyBtn = document.getElementById('copyBtn')
+    let currentFileText = ''
+
+    function escapeHtml(unsafe) {
+      return unsafe
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    function renderCodeWithLines(text) {
+      let highlighted = escapeHtml(text)
+      if (window.hljs) {
+        try {
+          highlighted = hljs.highlightAuto(text, ['python', 'javascript', 'typescript', 'java']).value
+        } catch (err) {
+          highlighted = escapeHtml(text)
+        }
+      }
+      const lines = highlighted.split('\n')
+      return lines.map((line, idx) => `<span class="line" data-line="${idx + 1}" id="L${idx + 1}">${line || ' '}</span>`).join('')
+    }
+
+    async function loadFile(fp) {
+      fileTitle.innerText = fp
+      fileContent.innerHTML = '<em>Loading file...</em>'
+      try {
+        const fres = await fetch(`http://127.0.0.1:8000/query/file?path=${encodeURIComponent(fp)}`)
+        const fj = await fres.json()
+        currentFileText = fj.content || ''
+        const html = renderCodeWithLines(currentFileText)
+        fileContent.innerHTML = `<pre class="code"><code>${html}</code></pre>`
+        copyBtn.disabled = !currentFileText
+        copyBtn.innerText = 'Copy'
+      } catch (err) {
+        fileContent.innerHTML = 'Failed to load file: ' + err
+        copyBtn.disabled = true
+      }
+    }
+
+    copyBtn.onclick = async () => {
+      if (!currentFileText) return
+      try {
+        await navigator.clipboard.writeText(currentFileText)
+        copyBtn.innerText = 'Copied!'
+        setTimeout(() => { copyBtn.innerText = 'Copy' }, 1500)
+      } catch (err) {
+        copyBtn.innerText = 'Copy failed'
+      }
+    }
+
+    indexBtn.onclick = async () => {
+      const url = document.getElementById('repoUrl').value
+      if(!url) return alert('Enter a GitHub repo URL')
+      status.innerText = 'Indexing...'
+      try{
+        const res = await fetch('http://127.0.0.1:8000/ingest/', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({repo_url:url})})
+        const j = await res.json()
+        status.innerText = JSON.stringify(j)
+      }catch(e){ status.innerText = 'Indexing failed: '+e }
+    }
+
+    askBtn.onclick = async () => {
+      const q = document.getElementById('query').value
+      if(!q) return
+      answer.innerText = 'Thinking...'
+      snippets.innerHTML = ''
+      try{
+        const res = await fetch('http://127.0.0.1:8000/query/', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:q})})
+        const j = await res.json()
+        answer.innerText = j.answer || JSON.stringify(j)
+        (j.hits||[]).forEach(h => {
+          const el = document.createElement('div')
+          el.className = 'snippet card'
+          const filename = h.metadata && (h.metadata.file || h.metadata.name) || 'file'
+          const safeContent = escapeHtml(h.content || '')
+          el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><a href="#" class="file-link" data-file="${encodeURIComponent(filename)}">${filename}</a><span class="meta">score ${h.score.toFixed(3)}</span></div><pre class="code"><code>${safeContent}</code></pre>`
+          snippets.appendChild(el)
+          const link = el.querySelector('.file-link')
+          link.addEventListener('click', ev => {
+            ev.preventDefault()
+            loadFile(decodeURIComponent(link.dataset.file))
+          })
+        })
+      }catch(e){ answer.innerText = 'Query failed: '+e }
+    }
+  </script>
+</body>
+</html>
